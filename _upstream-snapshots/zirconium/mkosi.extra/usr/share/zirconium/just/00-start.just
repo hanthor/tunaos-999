@@ -3,13 +3,13 @@ zdots_path := "/usr/share/zirconium/zdots"
 default:
     @zjust --choose
 
-# Simple wrapper over bootc/pompona for updating your system
+# Simple wrapper over bootc/updatectl for updating your system
 update:
     #!/usr/bin/env bash
     if [[ -e "/sysroot/ostree" || -e "/sysroot/composefs" ]] ; then
         pkexec bootc upgrade
     else
-        pompona-update
+        updatectl update
     fi
 
 update-dotfiles:
@@ -29,8 +29,14 @@ _zdots-reset $FILE="":
 
 reset-all-configs:
     #!/usr/bin/env bash
-    if gum confirm --confirm=no "Are you sure you want to reset all your configuration?" ; then
+    if gum confirm --default=no "Are you sure you want to reset all your configuration?" ; then
+        pkill -USR1 -x dms >/dev/null 2>&1 || :
         chezmoi apply --force -S "{{ zdots_path }}" --verbose --config "$HOME/.config/zirconium/chezmoi/chezmoi.toml"
+        rm -rf "$HOME/.config/dms" "$HOME/.cache/dms" "$HOME/.cache/DankMaterialShell" "$HOME/.local/state/dms"
+        mv "$HOME/.config/DankMaterialShell" "$HOME/.config/dms"
+        mv "$HOME/.local/state/DankMaterialShell" "$HOME/.local/state/dms"
+        ln -sf "$HOME/.config/dms" "$HOME/.config/DankMaterialShell"
+        ln -sf "$HOME/.local/state/dms" "$HOME/.local/state/DankMaterialShell"
     fi
 
 # Toggle display of the user-motd in terminal
@@ -92,25 +98,6 @@ toggle-automatic-dotfiles:
         fi
     fi
 
-toggle-fcitx5:
-    #!/usr/bin/env bash
-
-    if systemctl is-enabled --quiet --user fcitx5 ; then
-        if gum confirm "Would you like to disable fcitx5?" ; then
-            systemctl disable --quiet --now --user fcitx5.service
-            systemctl mask --quiet --now --user fcitx5.service
-            echo "Disabled fcitx5"
-            exit 0
-        fi
-    else
-        if gum confirm "Would you like to enable fcitx5?" ; then
-            systemctl unmask --quiet --user fcitx5.service
-            systemctl enable --quiet --now --user fcitx5.service
-            echo "Enabled fcitx5"
-            exit 0
-        fi
-    fi
-
 preinstalled-flatpaks:
     #!/usr/bin/env bash
     if gum confirm "Would you like to (re)install the preinstalled flatpaks?" ; then
@@ -124,7 +111,7 @@ reset-niri:
     fi
 
 update-greeter:
-    DMS_PRIVESC=sudo dms greeter sync --auth
+    DMS_PRIVESC=sudo dms-greeter sync --auth
 
 # Turn automatic updates on or off
 toggle-updates ACTION="prompt":
@@ -143,8 +130,10 @@ toggle-updates ACTION="prompt":
         fi
     fi
 
+alias toggle-tpm2 := toggle-luks-tpm2
+
 # TPM2 auto-unlock toggle
-toggle-tpm2:
+toggle-luks-tpm2:
     @/usr/bin/luks-tpm2-autounlock
 
 # Check for local overrides
@@ -225,3 +214,6 @@ generate-bug-report:
     EOF
 
     gzip -9c $REPORT_DATA | base64 | fpaste -t "zirconium report $(date +%Y%m%d%H%M%S)" --private=1
+
+_update-pronouns:
+    gum input --placeholder="Input your pronouns" > "${ZIRCONIUM_CONFIG_DIR:-"${XDG_CONFIG_DIR:-"${HOME}/.config/zirconium"}"}/pronouns"

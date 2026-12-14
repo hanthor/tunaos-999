@@ -1,23 +1,24 @@
 image := env("IMAGE_FULL", "localhost/zirconium:latest")
 image_name := "zirconium"
 filesystem := env("BUILD_FILESYSTEM", "btrfs")
+just := just_executable()
 
 iterate-sysupdate $IMAGE_NAME=image_name:
     #!/usr/bin/env bash
     set -xeuo pipefail
-    just build-sysupdate
-    LATEST_IMAGE="$(find mkosi.output -iname "${IMAGE_NAME^}_*_$(uname -m | tr '_' '-').raw" | tail -n-1)"
+    {{ just }} build-sysupdate
+    LATEST_IMAGE="$(find mkosi.output -iname "${IMAGE_NAME^}_*_$(uname -m | tr '_' '-' | sed 's/aarch/arm/').raw" | tail -n-1)"
     qemu-img resize "${LATEST_IMAGE}" +40G
     vmbuddy -f "${LATEST_IMAGE}"
 
 iterate-bootc:
     #!/usr/bin/env bash
     set -xeuo pipefail
-    just build
-    sudo just load
-    sudo just lint
-    sudo just rechunk
-    sudo env BUILD_BASE_DIR=/tmp just disk-image
+    {{ just }} build
+    sudo {{ just }} load
+    sudo {{ just }} lint
+    sudo {{ just }} rechunk
+    sudo env BUILD_BASE_DIR=/tmp {{ just }} disk-image
     vmbuddy -f /tmp/bootable.img
 
 build: build-ostree
@@ -28,8 +29,36 @@ build-ostree:
 build-sysupdate:
     mkosi -B --debug-shell --profile=base,base-desktop,sysupdate,brew,base
 
-build-iso:
-    mkosi -B --debug --profile=iso
+build-iso $iso_name=image_name $EMBEDDED_IMAGE="ghcr.io/zirconium-dev/zirconium:latest":
+    {{ just }} build-iso-chroot $EMBEDDED_IMAGE
+    {{ just }} pack-iso-chroot $iso_name
+
+iterate-iso: build-iso
+
+build-iso-chroot $EMBEDDED_IMAGE=image:
+    #!/usr/bin/env bash
+    mkosi -B -E "LIVEISO_TARGET_IMAGE=${EMBEDDED_IMAGE}" --debug-shell --profile=liveiso-bootc-ostree,base,base-desktop
+
+pack-iso-chroot $iso_name=image_name $IMAGE_NAME=image_name:
+    #!/usr/bin/env bash
+    set -x
+    LATEST_IMAGE="$(find mkosi.output -iname "${IMAGE_NAME^}_*_$(uname -m | tr '_' '-' | sed 's/aarch/arm/')" | tail -n-1)"
+    # We need root because of xorriso
+    TARGET_WORKING_DIR="${TARGET_WORKING_DIR:-$(realpath .)}"
+    mkdir -p "${TARGET_WORKING_DIR}/out" "${TARGET_WORKING_DIR}/work"
+    sudo podman run --rm -it --privileged \
+     -v "$(realpath .)/lonicera:/lonicera:Z,ro" \
+     -v "./${LATEST_IMAGE}:/input:Z,ro" \
+     -v "${TARGET_WORKING_DIR}/out:/out:Z,rw" \
+     -v "${TARGET_WORKING_DIR}/work:/tmp/work:Z,rw" \
+     -w /tmp/work \
+     -e LONICERA_INCREMENTAL=1 \
+     -e LONICERA_DISTRO_UGLYNAME="zirconium" \
+     -e LONICERA_OUTPUT_ISO_NAME="${iso_name:-"${LONICERA_DISTRO_UGLYNAME}"}" \
+     -e LONICERA_OUTPUT_NAME="${IMAGE_NAME}" \
+     fedora:latest \
+     sh -c 'dnf install -y erofs-utils dosfstools squashfs-tools mtools xorriso && /lonicera/lonicera /input /out'
+    (cd "${TARGET_WORKING_DIR}/out" && sha256sum "${iso_name}.iso" | tee "${iso_name}.iso-CHECKSUM")
 
 lint:
     podman run --rm -it --entrypoint=bootc {{ image }} container lint
@@ -38,17 +67,6 @@ load:
     #!/usr/bin/env bash
     set -x
     podman load -i "$(find mkosi.output/* -maxdepth 0 -type d -printf "%T@ ,%p\n" -iname "_*" -print0 | sort -n | head -n1 | cut -d, -f2)" -q | cut -d: -f3 | xargs -I{} podman tag {} {{image}}
-
-ostree-rechunk:
-    #!/usr/bin/env bash
-    sudo podman run --rm \
-          --privileged \
-          -t \
-          -v /var/lib/containers:/var/lib/containers \
-          "quay.io/centos-bootc/centos-bootc:stream10" \
-          /usr/libexec/bootc-base-imagectl rechunk --max-layers 127 \
-          "{{image}}" \
-          "{{image}}" || exit 1
 
 bootc *ARGS:
     podman run \
@@ -67,16 +85,11 @@ disk-image $filesystem=filesystem:
     if [ ! -e "${BUILD_BASE_DIR:-.}/bootable.img" ] ; then
         fallocate -l 20G "${BUILD_BASE_DIR:-.}/bootable.img"
     fi
-    just bootc install to-disk --generic-image --bootloader grub --via-loopback /data/bootable.img --filesystem "${filesystem}" --wipe
+    {{ just }} bootc install to-disk --generic-image --bootloader grub --via-loopback /data/bootable.img --filesystem "${filesystem}" --wipe
 
 rechunk $image_name=image:
     #!/usr/bin/env bash
-    set -eoux pipefail
-
-    # FIXME: Bandaid fix for
-    # https://github.com/zirconium-dev/zirconium/issues/363
-    # Do this properly in mkosi at some point
-    DATE="$(date -u +%Y\-%m\-%d\T%H\:%M\:%S\Z)"
+    set -xeuo pipefail
 
     CHUNKAH_OUTPUT_DIR="$(mktemp -d)"
     CHUNKAH_CONFIG_FILE="$(mktemp)"
@@ -87,13 +100,10 @@ rechunk $image_name=image:
     podman run --rm "--mount=type=image,src=${image_name},target=/chunkah" \
         -v "${CHUNKAH_CONFIG_FILE}:/chunkah-config.json:ro,Z" \
         -v "${CHUNKAH_OUTPUT_DIR}:/run/out:Z" \
-        -e SOURCE_DATE_EPOCH=0 \
         quay.io/coreos/chunkah:latest build \
         --verbose \
         --compressed \
-        --prune /sysroot/ \
-        --label org.opencontainers.image.created="${DATE}" \
-        --max-layers 128 --tag "${image_name}" \
+        --max-layers 256 \
         --config /chunkah-config.json \
         --output oci:/run/out/chunked
 
@@ -102,4 +112,4 @@ rechunk $image_name=image:
 
 clean:
     mkosi clean
-    sudo rm -r mkosi.tools/ mkosi.cache/
+    sudo rm -rf mkosi.tools/ mkosi.cache/ mkosi.output/ out/ work

@@ -12,7 +12,6 @@ dnf config-manager --set-disabled docker-ce-stable
 dnf -y --enablerepo docker-ce-stable install \
   docker-ce \
   docker-ce-cli \
-  docker-model-plugin \
   containerd.io \
   docker-buildx-plugin \
   docker-compose-plugin
@@ -33,3 +32,15 @@ dnf -y --setopt=install_weak_deps=False install \
   cockpit-selinux \
   cockpit-storaged \
   cockpit-system
+
+# podman machine: EL10 has no podman-machine package, so install what it pulls
+# in on Fedora (gvproxy, virtiofsd, QEMU) and add the helper links podman looks
+# for in /usr/libexec/podman. EL10 ships QEMU only as /usr/libexec/qemu-kvm.
+dnf -y install \
+  gvisor-tap-vsock \
+  qemu-img \
+  qemu-kvm-core \
+  virtiofsd
+
+ln -sf ../virtiofsd /usr/libexec/podman/virtiofsd
+ln -sf ../qemu-kvm "/usr/libexec/podman/qemu-system-$(arch)"
